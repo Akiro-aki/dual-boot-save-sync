@@ -190,7 +190,7 @@ fn check_not_redirected(repo: &Repository, root: &Path, url: &str) -> Result<()>
             rules.join("; ")
         );
     }
-    let effective = repo.find_remote("origin")?.url().map(str::to_string);
+    let effective = repo.find_remote("origin")?.url().ok().map(str::to_string);
     if effective.as_deref() != Some(url) {
         bail!(
             "your git settings send {url} to {}. SaveSync won't sync there; remove the url.*.insteadOf rule \
@@ -203,7 +203,7 @@ fn check_not_redirected(repo: &Repository, root: &Path, url: &str) -> Result<()>
 
 fn set_remote(repo: &Repository, url: &str) -> Result<()> {
     match repo.find_remote("origin") {
-        Ok(r) if r.url() == Some(url) => {}
+        Ok(r) if r.url().ok() == Some(url) => {}
         Ok(_) => repo.remote_set_url("origin", url)?,
         Err(_) => {
             repo.remote("origin", url)?;
@@ -264,7 +264,7 @@ pub fn current_branch(root: &Path) -> Option<String> {
     prepare_libgit2();
     let repo = Repository::open(root).ok()?;
     let head = repo.find_reference("HEAD").ok()?;
-    let target = head.symbolic_target()?;
+    let target = head.symbolic_target().ok().flatten()?;
     target.strip_prefix("refs/heads/").map(str::to_string)
 }
 
@@ -312,7 +312,7 @@ fn commit_local(repo: &Repository) -> Result<Option<String>> {
     }
     let mut games: BTreeSet<String> = BTreeSet::new();
     for s in statuses.iter() {
-        if let Some(p) = s.path() {
+        if let Ok(p) = s.path() {
             games.insert(top_component(p));
         }
     }
@@ -362,7 +362,7 @@ fn changed_games(repo: &Repository, old: Option<&Tree>, new: &Tree) -> Result<Ve
 fn top_level_dirs(tree: &Tree) -> BTreeSet<String> {
     tree.iter()
         .filter(|e| e.kind() == Some(ObjectType::Tree))
-        .filter_map(|e| e.name().map(str::to_string))
+        .filter_map(|e| e.name().ok().map(str::to_string))
         .collect()
 }
 
@@ -392,7 +392,7 @@ fn blobs_under(repo: &Repository, tree: &Tree, game: &str) -> Result<Vec<(String
             let sub = repo.find_tree(entry.id())?;
             sub.walk(TreeWalkMode::PreOrder, |dir, e| {
                 if e.kind() == Some(ObjectType::Blob) {
-                    if let Some(name) = e.name() {
+                    if let Ok(name) = e.name() {
                         out.push((format!("{game}/{dir}{name}"), e.id(), e.filemode()));
                     }
                 }
@@ -491,7 +491,7 @@ fn merge(
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64),
             remote_time: remote.time().seconds(),
-            remote_summary: remote.summary().unwrap_or("").to_string(),
+            remote_summary: remote.summary().ok().flatten().unwrap_or("").to_string(),
         })
         .collect();
     if !unresolved.is_empty() {
@@ -579,7 +579,7 @@ pub fn sync(req: &SyncRequest) -> Result<SyncReport> {
         bail!("the repository in the shared folder is not on a branch; fix it with git or remove its .git folder");
     }
     match repo.head() {
-        Ok(h) if h.name() != Some(local_ref.as_str()) => {
+        Ok(h) if h.name().ok() != Some(local_ref.as_str()) => {
             bail!("the repository is on {} but SaveSync syncs {}", h.shorthand().unwrap_or("?"), req.branch)
         }
         Err(_) => repo.set_head(&local_ref)?,
@@ -700,7 +700,7 @@ pub fn game_history(root: &Path, game: &str, limit: usize) -> Result<Vec<History
                 short_id: id[..8].to_string(),
                 id,
                 time: c.time().seconds(),
-                message: c.summary().unwrap_or("").to_string(),
+                message: c.summary().ok().flatten().unwrap_or("").to_string(),
             });
             if out.len() >= limit {
                 break;
@@ -756,7 +756,7 @@ pub fn status(root: &Path, branch: &str) -> Result<RepoStatus> {
     so.include_untracked(true).recurse_untracked_dirs(true);
     st.local_changes = repo.statuses(Some(&mut so))?.len();
     if let Some(h) = head_commit(&repo) {
-        st.last_commit = Some((h.summary().unwrap_or("").to_string(), h.time().seconds()));
+        st.last_commit = Some((h.summary().ok().flatten().unwrap_or("").to_string(), h.time().seconds()));
         st.ahead = match repo.find_reference(&format!("refs/remotes/origin/{branch}")).and_then(|r| r.peel_to_commit()) {
             Ok(r) => repo.graph_ahead_behind(h.id(), r.id())?.0,
             Err(_) => 1,
