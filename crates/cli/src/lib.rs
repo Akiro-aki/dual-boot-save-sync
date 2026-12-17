@@ -292,6 +292,10 @@ fn set_root(path: &Path, create: bool) -> Result<()> {
 fn status(root: &Path) -> Result<()> {
     let cfg = SharedConfig::load(root)?;
     println!("Shared folder: {}", root.display());
+    if !cfg.ignored.is_empty() {
+        let names: Vec<&str> = cfg.ignored.keys().map(String::as_str).collect();
+        println!("note: ignoring games whose names can't be folder names: {}", names.join(", "));
+    }
     if cfg.games.is_empty() {
         println!("No games yet. Add one with `savesync link <GAME> ...`.");
         return Ok(());
@@ -634,6 +638,7 @@ fn github_cmd(cli_root: Option<PathBuf>, cmd: GithubCmd) -> Result<()> {
                 branch: gh.branch.clone(),
                 token: Some(token()?),
                 resolutions,
+                github_repo: Some(gh.repo.clone()),
             })?;
             for w in &report.warnings {
                 println!("note: {w}");

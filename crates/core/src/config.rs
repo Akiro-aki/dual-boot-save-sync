@@ -128,6 +128,12 @@ pub struct SharedConfig {
     pub games: BTreeMap<String, GameEntry>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+    /// Games whose names can't be used as a folder name (for example
+    /// `../x`, which would point outside the shared folder). The file sits
+    /// on a drive other programs can write, so they're kept out of `games`
+    /// and only written back unchanged.
+    #[serde(skip)]
+    pub ignored: BTreeMap<String, GameEntry>,
 }
 
 impl SharedConfig {
@@ -151,12 +157,26 @@ impl SharedConfig {
         if cfg.version == 0 {
             cfg.version = 1; // written by the Python scripts
         }
+        let bad: Vec<String> = cfg
+            .games
+            .keys()
+            .filter(|k| crate::link::validate_game_name(k).is_err())
+            .cloned()
+            .collect();
+        for k in bad {
+            if let Some(v) = cfg.games.remove(&k) {
+                cfg.ignored.insert(k, v);
+            }
+        }
         Ok(cfg)
     }
 
     pub fn save(&self, shared_root: &Path) -> Result<()> {
         let mut out = self.clone();
         out.version = CONFIG_VERSION;
+        for (k, v) in &self.ignored {
+            out.games.entry(k.clone()).or_insert_with(|| v.clone());
+        }
         let json = serde_json::to_string_pretty(&out)?;
         write_atomic(&Self::path(shared_root), json.as_bytes())
     }
@@ -297,6 +317,28 @@ impl LocalSettings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unusable_game_names_are_kept_out_but_preserved() {
+        let d = tempfile::tempdir().unwrap();
+        let path = SharedConfig::path(d.path());
+        fs::write(
+            &path,
+            r#"{"version":2,"games":{"Balatro":{"shared_folder":"Balatro"},"../../home":{"shared_folder":"x"},"/etc":{}}}"#,
+        )
+        .unwrap();
+        let cfg = SharedConfig::load(d.path()).unwrap();
+        assert_eq!(cfg.games.keys().collect::<Vec<_>>(), ["Balatro"]);
+        assert_eq!(cfg.ignored.len(), 2);
+        // Saving (as every change does) keeps them in the file untouched.
+        SharedConfig::update(d.path(), |c| {
+            c.games.remove("Balatro");
+        })
+        .unwrap();
+        let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let games = raw["games"].as_object().unwrap();
+        assert!(games.contains_key("../../home") && games.contains_key("/etc") && !games.contains_key("Balatro"));
+    }
+
     use super::*;
 
     const PYTHON_CONFIG: &str = r#"{

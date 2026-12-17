@@ -429,6 +429,7 @@ impl App {
                 branch: gh.branch,
                 token: Some(token),
                 resolutions,
+                github_repo: Some(gh.repo.clone()),
             })
             .map_err(err_string),
         });
@@ -857,6 +858,16 @@ impl App {
         });
         if let Some(e) = &self.config_error {
             ui.colored_label(ERR, format!("sync_config.json can't be read: {e}"));
+        }
+        if !self.config.ignored.is_empty() {
+            let names: Vec<&str> = self.config.ignored.keys().map(String::as_str).collect();
+            ui.colored_label(
+                WARN,
+                format!(
+                    "sync_config.json lists games whose names can't be used as folder names, so they're hidden: {}",
+                    names.join(", ")
+                ),
+            );
         }
         ui.add_space(4.0);
 
