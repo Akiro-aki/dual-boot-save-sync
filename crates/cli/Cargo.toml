@@ -1,0 +1,18 @@
+[package]
+name = "savesync-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "savesync-cli"
+path = "src/main.rs"
+
+[dependencies]
+savesync-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rpassword = "7"

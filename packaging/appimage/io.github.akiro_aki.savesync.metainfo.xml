@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.akiro_aki.savesync</id>
+  <name>SaveSync</name>
+  <summary>Share game saves between Windows and Linux on a dual-boot PC</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <launchable type="desktop-id">savesync.desktop</launchable>
+  <description>
+    <p>SaveSync moves a game's save folder onto a drive both Windows and Linux can use and links
+    each system's save folder to it, so progress follows you between operating systems. It can also
+    back the saves up to a private GitHub repository.</p>
+  </description>
+  <url type="homepage">https://github.com/Akiro-aki/dual-boot-save-sync</url>
+  <content_rating type="oars-1.1"/>
+</component>
