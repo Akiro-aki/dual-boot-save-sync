@@ -45,6 +45,9 @@ pub struct SyncRequest {
     pub token: Option<String>,
     /// Choices for games reported as conflicts by an earlier run.
     pub resolutions: BTreeMap<String, Resolution>,
+    /// `owner/name` of the GitHub repository. When set, the sync checks
+    /// with GitHub that it is still private before uploading anything.
+    pub github_repo: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +138,9 @@ pub fn open_or_init(root: &Path, branch: &str) -> Result<Repository> {
         // NTFS seen from Linux marks every file executable; don't record that.
         cfg.set_bool("core.filemode", false)?;
         cfg.set_bool("core.autocrlf", false)?;
+        // A link stored in the backup becomes a small text file, never a real
+        // link a game could write through to somewhere outside its saves.
+        cfg.set_bool("core.symlinks", false)?;
     }
     ensure_gitignore(root)?;
     Ok(repo)
@@ -162,6 +168,39 @@ fn ensure_gitignore(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Refuses to sync when git settings send `origin` somewhere other than
+/// `url`. A `url.<x>.insteadOf` rule in the shared folder's `.git/config`
+/// (which anything that can write to the shared drive can add) would
+/// otherwise redirect the sync, and the token with it, to another server.
+fn check_not_redirected(repo: &Repository, root: &Path, url: &str) -> Result<()> {
+    let local = repo.config()?.open_level(git2::ConfigLevel::Local)?;
+    let mut rules = Vec::new();
+    {
+        let mut entries = local.entries(Some(r"^(url\..*\.(push)?insteadof|remote\.origin\.pushurl)$"))?;
+        while let Some(e) = entries.next() {
+            let e = e?;
+            rules.push(format!("{} = {}", e.name().unwrap_or("?"), e.value().unwrap_or("?")));
+        }
+    }
+    if !rules.is_empty() {
+        bail!(
+            "the git settings in {} redirect the backup ({}). SaveSync won't sync, so your token can't be sent \
+             elsewhere. Remove those lines from that file if you didn't add them, then sync again.",
+            root.join(".git/config").display(),
+            rules.join("; ")
+        );
+    }
+    let effective = repo.find_remote("origin")?.url().map(str::to_string);
+    if effective.as_deref() != Some(url) {
+        bail!(
+            "your git settings send {url} to {}. SaveSync won't sync there; remove the url.*.insteadOf rule \
+             from your git config, then sync again.",
+            effective.as_deref().unwrap_or("an unknown address")
+        );
+    }
+    Ok(())
+}
+
 fn set_remote(repo: &Repository, url: &str) -> Result<()> {
     match repo.find_remote("origin") {
         Ok(r) if r.url() == Some(url) => {}
@@ -173,10 +212,21 @@ fn set_remote(repo: &Repository, url: &str) -> Result<()> {
     Ok(())
 }
 
+/// The token is only ever sent to GitHub over HTTPS.
+fn token_allowed(url: &str) -> bool {
+    const GITHUB: &str = "https://github.com/";
+    url.get(..GITHUB.len()).is_some_and(|p| p.eq_ignore_ascii_case(GITHUB))
+}
+
 fn callbacks(token: Option<&str>) -> RemoteCallbacks<'_> {
     let mut cb = RemoteCallbacks::new();
     let mut tries = 0;
-    cb.credentials(move |_url, _user, _allowed| {
+    cb.credentials(move |url, _user, _allowed| {
+        if !token_allowed(url) {
+            return Err(git2::Error::from_str(&format!(
+                "SaveSync only sends your GitHub token to https://github.com, and this sync was going to {url}"
+            )));
+        }
         tries += 1;
         if tries > 2 {
             return Err(git2::Error::from_str("GitHub didn't accept the token"));
@@ -522,6 +572,7 @@ pub fn sync(req: &SyncRequest) -> Result<SyncReport> {
 
     let repo = open_or_init(root, &req.branch)?;
     set_remote(&repo, &req.remote_url)?;
+    check_not_redirected(&repo, root, &req.remote_url)?;
     let local_ref = format!("refs/heads/{}", req.branch);
     let remote_ref = format!("refs/remotes/origin/{}", req.branch);
     if repo.head_detached().unwrap_or(false) {
@@ -583,6 +634,10 @@ pub fn sync(req: &SyncRequest) -> Result<SyncReport> {
         _ => false,
     };
     if need_push {
+        if let Some(gh_repo) = &req.github_repo {
+            let token = token.ok_or_else(|| anyhow!("no GitHub token is saved"))?;
+            crate::github::verify_backup_repo(gh_repo, token).context("Nothing was uploaded")?;
+        }
         let head_id = head.as_ref().map(|h| h.id()).unwrap();
         let mut rejected: Option<String> = None;
         {
@@ -757,7 +812,56 @@ mod tests {
             branch: "main".into(),
             token: None,
             resolutions: BTreeMap::new(),
+            github_repo: None,
         }
+    }
+
+    #[test]
+    fn token_only_goes_to_github() {
+        assert!(token_allowed("https://github.com/me/saves.git"));
+        assert!(token_allowed("HTTPS://GitHub.com/me/saves.git"));
+        assert!(!token_allowed("http://github.com/me/saves.git"));
+        assert!(!token_allowed("https://github.com.evil.example/me/saves.git"));
+        assert!(!token_allowed("https://evil.example/https://github.com/"));
+        assert!(!token_allowed("https://git"));
+    }
+
+    #[test]
+    fn refuses_a_redirected_remote() {
+        let w = world();
+        write(&w.a, "Game/save.sav", "1");
+        sync(&req(&w.a, &w.remote)).unwrap();
+        // Something with access to the shared drive adds a rewrite rule.
+        let repo = Repository::open(&w.a).unwrap();
+        repo.config()
+            .unwrap()
+            .set_str("url./nowhere/.insteadOf", &w.remote.display().to_string())
+            .unwrap();
+        write(&w.a, "Game/save.sav", "2");
+        let err = format!("{:#}", sync(&req(&w.a, &w.remote)).unwrap_err());
+        assert!(err.contains("redirect"), "{err}");
+        assert!(err.contains("insteadof"), "{err}");
+    }
+
+    #[test]
+    fn links_from_the_backup_become_plain_files() {
+        let w = world();
+        // A backup whose Game folder holds a link pointing outside it.
+        let remote = Repository::open_bare(&w.remote).unwrap();
+        let target = remote.blob(b"/etc").unwrap();
+        let mut game = remote.treebuilder(None).unwrap();
+        game.insert("escape", target, 0o120000).unwrap();
+        let game = game.write().unwrap();
+        let mut top = remote.treebuilder(None).unwrap();
+        top.insert("Game", game, 0o040000).unwrap();
+        let tree = remote.find_tree(top.write().unwrap()).unwrap();
+        let sig = Signature::now("t", "t@t").unwrap();
+        remote.commit(Some("refs/heads/main"), &sig, &sig, "evil", &tree, &[]).unwrap();
+
+        sync(&req(&w.b, &w.remote)).unwrap();
+        let meta = fs::symlink_metadata(w.b.join("Game/escape")).unwrap();
+        assert!(meta.file_type().is_file(), "a link was created");
+        assert_eq!(read(&w.b, "Game/escape"), "/etc");
     }
 
     fn write(root: &Path, rel: &str, data: &str) {

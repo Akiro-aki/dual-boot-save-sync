@@ -134,6 +134,34 @@ pub fn appimage_path() -> Option<PathBuf> {
     }
 }
 
+/// Quotes `arg` as one argument of a `.desktop` file's `Exec` key, following
+/// the Desktop Entry spec: inside double quotes `"`, `` ` ``, `$` and `\`
+/// take a backslash, every backslash is then doubled because the value is a
+/// string, and `%` becomes `%%`. A line break would start a new key, so a
+/// path with control characters is refused.
+fn desktop_exec_arg(arg: &str) -> io::Result<String> {
+    if arg.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the AppImage's path has a line break or another control character; move it to a plainer folder",
+        ));
+    }
+    let mut s = String::from("\"");
+    for c in arg.chars() {
+        match c {
+            '"' | '`' | '$' => {
+                s.push_str(r"\\");
+                s.push(c);
+            }
+            '\\' => s.push_str(r"\\\\"),
+            '%' => s.push_str("%%"),
+            _ => s.push(c),
+        }
+    }
+    s.push('"');
+    Ok(s)
+}
+
 /// Adds the AppImage to the app menu by writing a `.desktop` file and icon to
 /// `~/.local/share`. Returns the `.desktop` path.
 pub fn install_desktop_entry(appimage: &Path, icon_png: &[u8]) -> io::Result<PathBuf> {
@@ -144,12 +172,25 @@ pub fn install_desktop_entry(appimage: &Path, icon_png: &[u8]) -> io::Result<Pat
     std::fs::create_dir_all(&apps)?;
     std::fs::create_dir_all(&icons)?;
     std::fs::write(icons.join("savesync.png"), icon_png)?;
-    let exec = appimage.display().to_string().replace('"', "\\\"");
+    let exec = desktop_exec_arg(&appimage.display().to_string())?;
     let desktop = format!(
         "[Desktop Entry]\nType=Application\nName=SaveSync\nComment=Share game saves between Windows and Linux\n\
-         Exec=\"{exec}\"\nIcon=savesync\nTerminal=false\nCategories=Game;Utility;\nKeywords=saves;dual-boot;steam;proton;heroic;\n"
+         Exec={exec}\nIcon=savesync\nTerminal=false\nCategories=Game;Utility;\nKeywords=saves;dual-boot;steam;proton;heroic;\n"
     );
     let path = apps.join("savesync.desktop");
     std::fs::write(&path, desktop)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_exec_is_escaped() {
+        assert_eq!(desktop_exec_arg("/home/me/SaveSync.AppImage").unwrap(), r#""/home/me/SaveSync.AppImage""#);
+        assert_eq!(desktop_exec_arg("/a b/100%/x").unwrap(), r#""/a b/100%%/x""#);
+        assert_eq!(desktop_exec_arg(r#"/a"$`\b"#).unwrap(), r#""/a\\"\\$\\`\\\\b""#);
+        assert!(desktop_exec_arg("/a\nExec=evil").is_err());
+    }
 }
