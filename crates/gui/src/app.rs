@@ -1,5 +1,7 @@
 //! The SaveSync window.
 
+mod scan_ui;
+
 use crate::jobs::{err_string, Jobs, Kind, Msg};
 use crate::theme::{self, ACCENT, CARD_HI, ERR, MUTED, OK, STROKE, TEXT, WARN, WEAK};
 use eframe::egui::{self, Align, Color32, Layout, RichText, ScrollArea, TextEdit};
@@ -21,6 +23,7 @@ enum Panel {
     Health,
     Github,
     History,
+    Scan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,13 @@ struct AddState {
     dirty: bool,
     /// Set when re-linking a game that's already in the config.
     relink: Option<SideEntry>,
+    /// The last "Scan for saves": where it looked and what it found.
+    scan: Option<(PathBuf, savesync_core::scan::ScanResult)>,
+    scan_key: u64,
+    /// Set while a scan runs.
+    scan_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Opened from "Find saves for all games", so return there afterwards.
+    from_scan: bool,
 }
 
 struct Status {
@@ -100,6 +110,9 @@ pub struct App {
     forget_confirm: Option<String>,
     show_about: bool,
     logo: egui::TextureHandle,
+    scan_all: scan_ui::ScanAllUi,
+    /// Numbers each scan, so a late result of an older one is ignored.
+    scan_seq: u64,
 }
 
 enum Action {
@@ -122,6 +135,14 @@ enum Action {
     Refresh,
     Open(PathBuf),
     InstallMenu,
+    /// Scan for the game in Add game: its default place, or this folder.
+    ScanAdd(Option<PathBuf>),
+    CancelScan,
+    ScanAll,
+    CancelScanAll,
+    LinkSelected,
+    /// Open a scanned game in Add game, with this find filled in.
+    Review(Box<savesync_core::scan::UnlinkedGame>, Option<Box<savesync_core::scan::ScanHit>>),
 }
 
 fn status_color(l: Level) -> Color32 {
@@ -135,16 +156,6 @@ fn status_color(l: Level) -> Color32 {
 
 fn fmt_unix(secs: i64) -> String {
     fsutil::human_time(std::time::UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64))
-}
-
-/// Turns a store title like "Hades™" into a folder-safe game name.
-fn clean_name(title: &str) -> String {
-    let s: String = title
-        .chars()
-        .filter(|c| !"™®©".contains(*c))
-        .map(|c| if r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
-        .collect();
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn open_path(path: &Path) {
@@ -188,6 +199,8 @@ impl App {
             forget_confirm: None,
             show_about: false,
             logo,
+            scan_all: Default::default(),
+            scan_seq: 0,
         };
         app.jobs.spawn(Kind::Detect, || Msg::Detected {
             steam: detect::steam_games(),
@@ -256,9 +269,13 @@ impl App {
                             text += &format!(" Backup saved in {}.", r.backups[0].display());
                         }
                         self.set_status(Level::Ok, text);
+                        let back = self.add.from_scan;
                         self.panel = Panel::None;
                         self.add = AddState::default();
                         self.refresh();
+                        if back {
+                            self.start_scan_all();
+                        }
                     }
                     Err(e) => {
                         self.set_status(Level::Error, format!("Linking {game} failed: {e}"));
@@ -329,6 +346,9 @@ impl App {
                     Err(e) => self.gh.error = Some(e),
                 },
                 Msg::GitStatus(r) => self.gh.status = r.ok(),
+                Msg::Scanned { key, dir, result } => self.on_scanned(key, dir, result),
+                Msg::ScannedAll(r) => self.on_scanned_all(r),
+                Msg::LinkedMany(results) => self.on_linked_many(results),
                 Msg::History { game, result } => {
                     if self.history.game == game {
                         self.history.commits = Some(result);
@@ -554,6 +574,20 @@ impl App {
                 });
             }
             Action::Open(p) => open_path(&p),
+            Action::ScanAdd(dir) => self.start_add_scan(dir),
+            Action::CancelScan => {
+                if let Some(c) = self.add.scan_cancel.take() {
+                    c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Action::ScanAll => self.start_scan_all(),
+            Action::CancelScanAll => {
+                if let Some(c) = self.scan_all.cancel.take() {
+                    c.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Action::LinkSelected => self.link_selected(),
+            Action::Review(game, hit) => self.review_game(*game, hit.map(|h| *h)),
             Action::InstallMenu => {
                 if let Some(img) = platform::appimage_path() {
                     match platform::install_desktop_entry(&img, crate::ICON_PNG) {
@@ -752,6 +786,9 @@ impl App {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button("☰", |ui| {
+                    if ui.button("Find saves for all games…").clicked() {
+                        actions.push(Action::ScanAll);
+                    }
                     if ui.button("Refresh").clicked() {
                         actions.push(Action::Refresh);
                     }
@@ -834,9 +871,16 @@ impl App {
                          On Linux, start the game once through Steam or Heroic first so its prefix exists.",
                     ).color(WEAK));
                     ui.add_space(8.0);
-                    if ui.add(theme::primary("+ Add your first game")).clicked() {
-                        actions.push(Action::StartAdd);
-                    }
+                    ui.horizontal(|ui| {
+                        // Centre the two buttons together.
+                        ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);
+                        if ui.add(theme::primary("+ Add your first game")).clicked() {
+                            actions.push(Action::StartAdd);
+                        }
+                        if ui.button("🔍 Find saves automatically").clicked() {
+                            actions.push(Action::ScanAll);
+                        }
+                    });
                     ui.add_space(20.0);
                 });
             });
@@ -926,7 +970,14 @@ impl App {
 
     fn ui_add(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let relinking = self.add.relink.is_some();
-        ui.label(RichText::new(if relinking { "Link saves" } else { "Add a game" }).size(19.0).strong());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(if relinking { "Link saves" } else { "Add a game" }).size(19.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !relinking && ui.small_button("Scan for all games…").clicked() {
+                    actions.push(Action::ScanAll);
+                }
+            });
+        });
         ui.add_space(4.0);
         let mut changed = false;
 
@@ -991,7 +1042,7 @@ impl App {
                             if ui.selectable_label(self.add.steam_idx == Some(i), label).clicked() {
                                 self.add.steam_idx = Some(i);
                                 if !self.add.name_touched && !relinking {
-                                    self.add.name = clean_name(&g.name);
+                                    self.add.name = detect::clean_name(&g.name);
                                 }
                                 self.add.subpath_touched = false;
                                 changed = true;
@@ -999,6 +1050,7 @@ impl App {
                         }
                     });
                 self.ui_prefix_details(ui, &mut changed);
+                self.ui_add_scan(ui, &mut changed, actions);
             }
             Some(Source::Heroic) => {
                 let selected = self.add.heroic_idx.and_then(|i| self.heroic.get(i)).map(|g| g.title.clone());
@@ -1012,7 +1064,7 @@ impl App {
                             if ui.selectable_label(self.add.heroic_idx == Some(i), &g.title).clicked() {
                                 self.add.heroic_idx = Some(i);
                                 if !self.add.name_touched && !relinking {
-                                    self.add.name = clean_name(&g.title);
+                                    self.add.name = detect::clean_name(&g.title);
                                 }
                                 self.add.subpath_touched = false;
                                 changed = true;
@@ -1020,6 +1072,7 @@ impl App {
                         }
                     });
                 self.ui_prefix_details(ui, &mut changed);
+                self.ui_add_scan(ui, &mut changed, actions);
             }
             Some(Source::Folder) => {
                 ui.horizontal(|ui| {
@@ -1052,6 +1105,7 @@ impl App {
                 if cfg!(windows) {
                     ui.label(RichText::new("Usually in %APPDATA%, %LOCALAPPDATA%, Documents\\My Games or Saved Games.").small().color(WEAK));
                 }
+                self.ui_add_scan(ui, &mut changed, actions);
             }
             None => {}
         }
@@ -1624,6 +1678,7 @@ impl eframe::App for App {
                         Panel::Health => self.ui_health(ui, &mut actions),
                         Panel::Github => self.ui_github(ui, &mut actions),
                         Panel::History => self.ui_history(ui, &mut actions),
+                        Panel::Scan => self.ui_scan_all(ui, &mut actions),
                         Panel::None => {}
                     });
                 });

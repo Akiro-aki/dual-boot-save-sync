@@ -7,6 +7,7 @@ use savesync_core::github::RepoInfo;
 use savesync_core::gitsync::{HistoryEntry, RepoStatus, SyncReport};
 use savesync_core::health::Check;
 use savesync_core::link::{ApplyReport, UnlinkReport};
+use savesync_core::scan::{AllScan, ScanResult};
 use savesync_core::secrets::TokenStore;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -22,6 +23,8 @@ pub enum Kind {
     GitStatus,
     History,
     Restore,
+    Scan,
+    ScanAll,
 }
 
 pub enum Msg {
@@ -34,6 +37,10 @@ pub enum Msg {
     GitStatus(Result<RepoStatus, String>),
     History { game: String, result: Result<Vec<HistoryEntry>, String> },
     Restored { game: String, result: Result<Option<PathBuf>, String> },
+    /// `key` tells a result apart from one of an earlier scan.
+    Scanned { key: u64, dir: PathBuf, result: ScanResult },
+    ScannedAll(AllScan),
+    LinkedMany(Vec<(String, Result<ApplyReport, String>)>),
 }
 
 impl Msg {
@@ -41,7 +48,9 @@ impl Msg {
         match self {
             Msg::Detected { .. } => Kind::Detect,
             Msg::Health(_) => Kind::Health,
-            Msg::Linked { .. } | Msg::Unlinked { .. } => Kind::Link,
+            Msg::Linked { .. } | Msg::Unlinked { .. } | Msg::LinkedMany(_) => Kind::Link,
+            Msg::Scanned { .. } => Kind::Scan,
+            Msg::ScannedAll(_) => Kind::ScanAll,
             Msg::Synced { .. } => Kind::Sync,
             Msg::Connected(_) => Kind::Connect,
             Msg::GitStatus(_) => Kind::GitStatus,
