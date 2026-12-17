@@ -80,7 +80,7 @@ savesync github restore Balatro 1a2b3c4d
 
 ## Moving from the Python scripts
 
-The app reads the same `sync_config.json` and the same per-OS settings file (`%APPDATA%\SaveSyncTool\settings.json`, `~/.config/save-sync/settings.json`), so your existing links keep working: open SaveSync and they are there. The old scripts are in [`legacy/`](legacy/).
+The app reads the same `sync_config.json` and the same per-OS settings file (`%APPDATA%\SaveSyncTool\settings.json`, `~/.config/save-sync/settings.json`), so your existing links keep working: open SaveSync and they are there. The old scripts are in [`legacy/`](legacy/). If you backed the shared folder up to git with the scripts, connect the same repository under **GitHub backup** and SaveSync carries on with that history, on the branch it already uses (often `master`).
 
 Two small differences: the Linux save path is now relative to the prefix's *user* folder (`AppData/Roaming/Balatro` instead of `Roaming/Balatro`; the CLI accepts both), and new Windows links are junctions instead of symlinks. Junctions behave the same for games but need no admin rights or Developer Mode.
 
