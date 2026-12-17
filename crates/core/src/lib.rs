@@ -13,6 +13,7 @@ pub mod gitsync;
 pub mod health;
 pub mod link;
 pub mod platform;
+pub mod scan;
 pub mod secrets;
 pub mod vdf;
 

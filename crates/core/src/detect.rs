@@ -295,6 +295,16 @@ const NOISE: [&str; 22] = [
     "my music", "my pictures", "my videos", "desktop.ini", "programs", "history", "unity",
 ];
 
+/// Turns a store title like "Hades™" into a folder-safe game name.
+pub fn clean_name(title: &str) -> String {
+    let s: String = title
+        .chars()
+        .filter(|c| !"™®©".contains(*c))
+        .map(|c| if r#"<>:"/\|?*"#.contains(c) { ' ' } else { c })
+        .collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn normalize(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
 }

@@ -40,6 +40,15 @@ With Fast Startup on, Windows doesn't fully release the shared drive when it shu
 
 Close a game before switching OS, so it isn't writing its saves while you reboot.
 
+## Finding saves automatically
+
+Don't know where a game keeps its saves? Let SaveSync look.
+
+- **One game:** in **+ Add game**, press **🔍 Scan for saves**. SaveSync searches the game's prefix (Linux) or your user folder (Windows): AppData, Documents and Saved Games, including folders several levels deep such as `AppData/LocalLow/<Studio>/<Game>`. The best match fills the save folder, and every match is listed with why it was picked, its size and when it last changed. With **Custom folder** you can also **Scan a folder…** of your choice.
+- **Every game at once:** choose **☰ → Find saves for all games…** (or **🔍 Find saves automatically** when the list is empty). On Linux it scans each Steam and Heroic game that isn't linked yet; on Windows it scans your user folder and matches what it finds to games already set up on Linux. Tick the games you want and press **Link N selected**. Games already set up on the other OS keep their name, so both sides share one folder. A game with saves on both sides is left unticked: **Review…** opens it in Add game so you can choose which copy to keep. On Windows, other folders that look like saves are listed too; name one to link it.
+
+The scan only reads files. It prefers folders named like the game, holding save-like files (`*.sav`, `save1.dat`, `slot0`, ...) or called `Saves`, and passes over caches, logs and big folders. It never follows links, and stops after a time limit. Native Linux games keep their saves outside any prefix, so add those with **Custom folder**.
+
 ## GitHub backup (optional)
 
 Back the shared folder up to a private GitHub repository to keep a history of your saves, survive a dead drive, or move them to another PC.
@@ -63,6 +72,8 @@ Everything in the app is also available from a terminal, as `savesync-cli`, `Sav
 ```text
 savesync set-root /mnt/shared/GameSaves      # pick the shared folder
 savesync detect                              # list Steam and Heroic games found
+savesync scan --steam 367520                 # where does this game keep its saves?
+savesync scan --all                          # saves of every game not linked here yet
 savesync link Balatro --steam 2379780        # Proton prefix found automatically
 savesync link Hades --heroic "Hades" --subpath AppData/Roaming/Hades
 savesync link "Hollow Knight" --path "/path/to/save folder" --dry-run

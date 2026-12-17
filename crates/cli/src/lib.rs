@@ -5,7 +5,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use savesync_core::config::{GithubSettings, Launcher, LocalSettings, Os, SharedConfig, SideEntry};
 use savesync_core::link::{self, ConflictChoice, LinkStatus};
-use savesync_core::{detect, fsutil, github, gitsync, health, platform, secrets};
+use savesync_core::{detect, fsutil, github, gitsync, health, platform, scan, secrets};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -40,6 +40,8 @@ enum Cmd {
     },
     /// List Steam and Heroic games found on this computer.
     Detect,
+    /// Look through folders for a game's saves, or every unlinked game's with --all.
+    Scan(ScanArgs),
     /// Link a game's save folder on this OS to the shared folder.
     Link(LinkArgs),
     /// Remove this OS's link for a game. Shared saves are never deleted.
@@ -89,6 +91,27 @@ struct LinkArgs {
     /// Link even if a program has files open in the game's shared folder.
     #[arg(long)]
     force: bool,
+}
+
+#[derive(Args)]
+struct ScanArgs {
+    /// Game name to look for [default: the Steam or Heroic title].
+    game: Option<String>,
+    /// Scan this folder.
+    #[arg(long, conflicts_with_all = ["steam", "heroic"])]
+    path: Option<PathBuf>,
+    /// Scan the Proton prefix of this Steam AppID.
+    #[arg(long, value_name = "APPID", conflicts_with = "heroic")]
+    steam: Option<String>,
+    /// Scan the prefix of this Heroic app name or title.
+    #[arg(long, value_name = "NAME")]
+    heroic: Option<String>,
+    /// Look for the saves of every game that isn't linked on this OS yet.
+    #[arg(long, conflicts_with_all = ["game", "path", "steam", "heroic"])]
+    all: bool,
+    /// Give up after this many seconds.
+    #[arg(long, default_value_t = 30)]
+    seconds: u64,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -214,6 +237,7 @@ fn dispatch(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Scan(a) => scan_cmd(&cli.root, a),
         Cmd::Link(a) => link_cmd(&shared_root(&cli.root)?, a),
         Cmd::Unlink { game, copy_back } => {
             let root = shared_root(&cli.root)?;
@@ -351,6 +375,120 @@ fn resolve_local(a: &LinkArgs) -> Result<(PathBuf, SideEntry)> {
         }
         None => bail!("say where the saves are: --steam <APPID>, --heroic <NAME> or --path <FOLDER>"),
     }
+}
+
+fn print_hit(h: &scan::ScanHit, indent: &str) {
+    let s = &h.stats;
+    println!(
+        "{indent}{}  ({}; {} file{}, {}, updated {})",
+        h.relative,
+        h.reasons.join(", "),
+        s.files,
+        if s.files == 1 { "" } else { "s" },
+        fsutil::human_bytes(s.bytes),
+        s.newest.map(fsutil::human_time).unwrap_or_else(|| "?".into())
+    );
+}
+
+/// The `savesync link` command that would link a find.
+fn link_hint(game: &str, source: &scan::GameSource, hit: &scan::ScanHit) -> String {
+    match source {
+        scan::GameSource::Steam { appid } => format!("savesync link \"{game}\" --steam {appid} --subpath \"{}\"", hit.relative),
+        scan::GameSource::Heroic { app_name } => {
+            format!("savesync link \"{game}\" --heroic \"{app_name}\" --subpath \"{}\"", hit.relative)
+        }
+        scan::GameSource::Folder => format!("savesync link \"{game}\" --path \"{}\"", hit.path.display()),
+    }
+}
+
+fn scan_cmd(cli_root: &Option<PathBuf>, a: ScanArgs) -> Result<()> {
+    let limits = scan::ScanLimits {
+        time: std::time::Duration::from_secs(a.seconds.max(1)),
+        ..Default::default()
+    };
+    if a.all {
+        let root = shared_root(cli_root)?;
+        let config = SharedConfig::load(&root)?;
+        let r = scan::scan_all(&config, &detect::steam_games(), &detect::heroic_games(), &limits);
+        let (found, missing): (Vec<_>, Vec<_>) = r.games.iter().partition(|g| !g.hits.is_empty());
+        if found.is_empty() && missing.is_empty() && r.unclaimed.is_empty() {
+            println!("Every game found on this computer is already linked.");
+        }
+        for g in &found {
+            let extra = if g.title != g.name { format!("  ({})", g.title) } else { String::new() };
+            let known = if g.in_config { "  [set up on the other OS]" } else { "" };
+            println!("{}{extra}{known}", g.name);
+            print_hit(&g.hits[0], "  → ");
+            for h in g.hits.iter().skip(1).take(3) {
+                print_hit(h, "    ");
+            }
+            println!("    {}", link_hint(&g.name, &g.source, &g.hits[0]));
+        }
+        if !r.unclaimed.is_empty() {
+            println!("\nOther folders that look like saves:");
+            for h in &r.unclaimed {
+                print_hit(h, "  ");
+                println!("    {}", link_hint(&h.suggested_name(), &scan::GameSource::Folder, h));
+            }
+        }
+        if !missing.is_empty() {
+            let names: Vec<_> = missing.iter().map(|g| g.name.as_str()).collect();
+            println!("\nNo saves found for: {}", names.join(", "));
+        }
+        if !r.complete {
+            println!("\nThe scan stopped early (time or size limit); some folders weren't checked. Try --seconds.");
+        }
+        return Ok(());
+    }
+
+    let (dir, game, source, in_user_dir) = if let Some(p) = &a.path {
+        (p.clone(), a.game.clone().unwrap_or_default(), scan::GameSource::Folder, false)
+    } else if let Some(appid) = &a.steam {
+        let g = detect::steam_games()
+            .into_iter()
+            .find(|g| g.appid == appid.trim())
+            .ok_or_else(|| anyhow!("no installed Steam game with AppID {appid}; see `savesync detect`"))?;
+        let user = detect::prefix_users(&g.prefix).into_iter().next().unwrap_or_else(|| "steamuser".into());
+        let name = a.game.clone().unwrap_or_else(|| detect::clean_name(&g.name));
+        (detect::prefix_user_dir(&g.prefix, &user), name, scan::GameSource::Steam { appid: g.appid }, true)
+    } else if let Some(h) = &a.heroic {
+        let g = detect::heroic_games()
+            .into_iter()
+            .find(|g| g.app_name == *h || g.title.eq_ignore_ascii_case(h))
+            .ok_or_else(|| anyhow!("no Heroic game called {h}; see `savesync detect`"))?;
+        let user = detect::prefix_users(&g.prefix).into_iter().next().unwrap_or_else(|| "steamuser".into());
+        let name = a.game.clone().unwrap_or_else(|| detect::clean_name(&g.title));
+        (detect::prefix_user_dir(&g.prefix, &user), name, scan::GameSource::Heroic { app_name: g.app_name }, true)
+    } else if cfg!(windows) {
+        let home = platform::user_dir().ok_or_else(|| anyhow!("can't find your user folder"))?;
+        (home, a.game.clone().unwrap_or_default(), scan::GameSource::Folder, true)
+    } else {
+        bail!("say where to look: --steam <APPID>, --heroic <NAME> or --path <FOLDER>");
+    };
+    if !dir.is_dir() {
+        bail!("{} isn't there. For Steam and Heroic games, start the game once first.", dir.display());
+    }
+    println!("Looking in {}…", dir.display());
+    let r = if in_user_dir {
+        scan::scan_user_dir(&dir, &game, &limits)
+    } else {
+        scan::scan_folder(&dir, &game, &limits)
+    };
+    if r.hits.is_empty() {
+        println!("No save folders found.");
+    }
+    for (i, h) in r.hits.iter().enumerate() {
+        print_hit(h, if i == 0 { "→ " } else { "  " });
+    }
+    if let Some(best) = r.hits.first() {
+        let name = if game.is_empty() { best.suggested_name() } else { game.clone() };
+        // A Steam or Heroic find is a subpath only inside the prefix's user folder.
+        println!("\nTo link the best one:\n  {}", link_hint(&name, &source, best));
+    }
+    if !r.complete {
+        println!("The scan stopped early (time or size limit); some folders weren't checked. Try --seconds.");
+    }
+    Ok(())
 }
 
 fn confirm(question: &str) -> Result<bool> {
