@@ -1,0 +1,5 @@
+/target
+*.AppImage
+*.zsync
+/packaging/appimage/build/
+/dist/

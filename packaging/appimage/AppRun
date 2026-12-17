@@ -1,0 +1,5 @@
+#!/bin/sh
+# Entry point of the AppImage. `SaveSync.AppImage --cli <command>` runs the
+# command-line tool instead of the window.
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/bin/savesync" "$@"

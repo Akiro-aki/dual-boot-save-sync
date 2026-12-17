@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#232833"/>
+      <stop offset="1" stop-color="#14171d"/>
+    </linearGradient>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8bbcff"/>
+      <stop offset="1" stop-color="#5b8ff0"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="51.5" fill="none" stroke="#323947"/>
+  <!-- two sync arcs -->
+  <path d="M68 118a62 62 0 0 1 108-38" fill="none" stroke="url(#a)" stroke-width="18" stroke-linecap="round"/>
+  <path d="M188 138a62 62 0 0 1-108 38" fill="none" stroke="#5cc98a" stroke-width="18" stroke-linecap="round"/>
+  <path d="M160 58l34 14-12 34z" fill="#7aaefb"/>
+  <path d="M96 198l-34-14 12-34z" fill="#5cc98a"/>
+  <!-- save disk -->
+  <rect x="100" y="100" width="56" height="56" rx="9" fill="#e8edf5"/>
+  <rect x="110" y="100" width="34" height="18" rx="3" fill="#2a303c"/>
+  <rect x="134" y="103" width="6" height="12" rx="1.5" fill="#e8edf5"/>
+  <rect x="110" y="128" width="36" height="22" rx="4" fill="#5b8ff0"/>
+</svg>

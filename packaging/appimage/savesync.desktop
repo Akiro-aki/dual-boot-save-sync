@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SaveSync
+GenericName=Game save sync
+Comment=Share game saves between Windows and Linux on a dual-boot PC
+Exec=savesync
+Icon=savesync
+Terminal=false
+Categories=Game;Utility;
+Keywords=saves;dual-boot;steam;proton;heroic;backup;
+StartupWMClass=savesync

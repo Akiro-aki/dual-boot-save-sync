@@ -1,148 +1,123 @@
-# Save Sync Setup
+# SaveSync
 
-Automatically sync PC game saves between **Windows** and **Linux** in a dual-boot setup, using symlinks pointed at a shared NTFS drive. No cloud services, no manual copying — both operating systems write to and read from the exact same save files.
+Share PC game saves between **Windows** and **Linux** on a dual-boot machine. Play on Linux, reboot into Windows, and your progress is already there. Optionally, keep a history of every save in a **private GitHub repository**.
 
-Works with **Steam (Proton)** and **Heroic Games Launcher** (Epic/GOG, Wine or Proton) on the Linux side.
+SaveSync is one native app (Rust + egui) for both systems: a single `.exe` on Windows and an AppImage on Linux. It works with Steam (Proton), Heroic (Epic, GOG and Amazon through Wine or Proton) and any other game whose saves live in one folder.
 
----
+```
+Windows  %APPDATA%\Balatro ───────────────┐
+                                          ├──►  D:\GameSaves\Balatro   (the real files, on a shared drive)
+Linux    …/compatdata/2379780/…/Balatro ──┘
+```
 
 ## How it works
 
-Normally, Windows and Linux each keep their own separate copy of a game's save data:
+Each OS normally keeps its own copy of a game's saves. SaveSync moves the real files to a folder on a drive both systems can write to (NTFS or exFAT), then replaces each OS's save folder with a link to it: a **directory junction** on Windows and a **symlink** on Linux. The game doesn't notice anything; both systems read and write the same files.
 
-- Windows: `C:\Users\<You>\AppData\Roaming\<Game>`
-- Linux (via Proton/Wine): `.../compatdata/<AppID>/pfx/drive_c/users/steamuser/AppData/Roaming/<Game>`
+Nothing is ever deleted without a backup: before SaveSync replaces or removes saves, it copies them to `.backups/<game>/<time>` in the shared folder. Moves between drives are copied, checked byte for byte, and only then removed.
 
-These scripts move the *real* save data onto a shared NTFS partition that both operating systems can read and write to, then replace each OS's original save folder with a **symlink** pointing at that shared location. The game itself doesn't know anything changed — it just sees a normal folder. In reality, both OSes are reading/writing the same physical files.
+## Download
 
-Result: play on Linux, reboot into Windows, and your progress is already there. No sync delay, no conflicts, no cloud save quirks.
+Get the latest release from the [Releases page](https://github.com/Akiro-aki/dual-boot-save-sync/releases):
 
-```
-Windows AppData\Roaming\Game ──────┐
-                                   ├──►  D:\GameSaves\Game  (real files, on shared NTFS drive)
-Linux prefix AppData\Roaming\Game ─┘
-```
+- **Linux:** `SaveSync-<version>-x86_64.AppImage`. Make it executable (`chmod +x`, or *Properties → Allow executing* in your file manager) and open it. Choose **☰ → Add to app menu** to put it in your launcher. It runs on any distro with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch, and others), on Wayland and X11. AppImageUpdate and Gear Lever can update it.
+- **Windows:** `SaveSync-<version>-x86_64.exe`. No installer and no admin rights needed.
 
----
+## Before you start: turn off Windows Fast Startup
 
-## Requirements
+With Fast Startup on, Windows doesn't fully release the shared drive when it shuts down, so Linux mounts it **read-only** and saves silently stop syncing. SaveSync's health check warns you about this on both systems.
 
-- A dual-boot Windows + Linux setup with a **shared NTFS (or exFAT) partition/drive** accessible from both operating systems
-- **Python 3** installed on both OSes (no third-party packages needed — standard library only)
-  - Windows: [python.org](https://www.python.org/downloads/) or Microsoft Store
-  - Linux: usually pre-installed; if not, `sudo pacman -S python` (Arch) / `sudo apt install python3` (Debian/Ubuntu)
-- **Windows Fast Startup disabled** (critical — see below)
-- Administrator access on Windows (for the first symlink creation)
+*Control Panel → Power Options → Choose what the power buttons do → Change settings that are currently unavailable →* untick **Turn on fast startup**, then shut down once.
 
-### ⚠️ Disable Windows Fast Startup first
+## Quick start
 
-If Fast Startup is left on, Windows hibernates the shared drive on shutdown instead of releasing it cleanly. When you then boot Linux, the NTFS partition mounts **read-only** to prevent corruption — and your saves silently stop working.
+1. **On either OS, open SaveSync** and pick a folder on the shared drive, for example `D:\GameSaves` on Windows or `/mnt/shared/GameSaves` on Linux. This is remembered per OS.
+2. **Add a game** with **+ Add game**:
+   - **Windows:** type the game's name. SaveSync suggests its save folder (from `%APPDATA%`, `%LOCALAPPDATA%`, `Documents\My Games`, `Saved Games`); use **Browse…** if it's elsewhere.
+   - **Linux:** choose **Steam** or **Heroic** and pick the game from the list. SaveSync finds its Proton/Wine prefix, the Wine user and likely save folders for you. Start the game once first so the prefix exists. Use **Custom folder** for anything else.
+3. **Check the preview.** It shows both copies (file count, size, newest file) and every step. If both sides already have saves, choose which copy to keep; the other one is backed up first. Then press **Link saves**.
+4. **Do the same on the other OS** with the **same game name**. Both systems share one `sync_config.json`, so the list shows each game's status on both.
 
-To disable it:
-1. Control Panel → Power Options → *Choose what the power buttons do*
-2. Click *Change settings that are currently unavailable*
-3. Uncheck **Turn on fast startup**
-4. Save changes
+Close a game before switching OS, so it isn't writing its saves while you reboot.
 
----
+## GitHub backup (optional)
 
-## Files
+Back the shared folder up to a private GitHub repository to keep a history of your saves, survive a dead drive, or move them to another PC.
 
-| File | Platform | Purpose |
-|---|---|---|
-| `save_sync_windows.py` | Windows | Moves a game's save folder to the shared drive and symlinks it back |
-| `save_sync_linux.py` | Linux | Points a Steam/Heroic prefix's save folder at the same shared drive via symlink |
+1. [Create an empty **private** repository](https://github.com/new).
+2. [Create a fine-grained token](https://github.com/settings/personal-access-tokens/new) with access to **only that repository** and **Contents: Read and write**.
+3. In SaveSync open **GitHub backup…**, enter `owner/repository` and the token, and press **Connect**. SaveSync refuses public repositories.
 
-Both scripts write to a shared `sync_config.json` file inside your chosen shared saves folder, so either OS can see which games have already been linked on the other side.
+Then press **Sync**, or turn on *Sync when SaveSync opens* and *Sync every N minutes*. A sync saves local changes as a new version, downloads changes from GitHub, merges them and uploads.
 
----
+- **Conflicts:** if the same game changed here and on GitHub, SaveSync stops and asks which copy to keep, per game, showing when each was last changed. The other copy goes to `.backups`.
+- **History:** *… → History and backups* on a game lists every synced version; **Restore** puts an old one back (backing up the current saves first).
+- **The token** is kept in the system keychain (Windows Credential Manager, or GNOME Keyring/KWallet through the Secret Service). If no keychain is running, it goes to a file only you can read in the settings folder, never in the shared folder.
+- **What's synced:** everything in the shared folder except `.backups/` and `sync_config.json` (which holds this PC's link paths). Files over 100 MB are refused (GitHub's limit).
+- On Linux, syncing and linking wait while a program has files open in the shared folder, so a running game isn't caught mid-save.
 
-## Setup
+## Command line
 
-### 1. Windows side
+Everything in the app is also available from a terminal, as `savesync-cli`, `SaveSync.AppImage --cli` or `SaveSync.exe --cli` (shown as `savesync` below).
 
-1. Download `save_sync_windows.py` to your Windows machine.
-2. Right-click your terminal (Command Prompt / PowerShell / Windows Terminal) and choose **Run as Administrator**.
-3. Run the script:
-   ```
-   python save_sync_windows.py
-   ```
-4. First run: enter the path to a folder on your shared drive where saves will live, e.g. `D:\GameSaves`. This is cached for future runs.
-5. Choose **1) Add / update a game**.
-6. Enter:
-   - **Game name** — pick a clear, consistent name (e.g. `Balatro`). You'll use this exact name again on the Linux side.
-   - **Save folder path** — defaults to `%APPDATA%\<GameName>`; edit if the game saves somewhere else (check `%LOCALAPPDATA%`, `Documents\My Games`, etc.)
-7. The script moves your existing save data to the shared drive and creates a symlink in its place.
-8. Repeat step 5–7 for each game you want synced.
-
-If symlink creation fails, either:
-- Confirm you're running the terminal as Administrator, **or**
-- Enable Developer Mode: *Settings → Privacy & Security → For Developers → Developer Mode*
-
-### 2. Linux side
-
-1. Download `save_sync_linux.py` to your Linux machine (same machine, dual-boot).
-2. Make sure your shared NTFS drive is mounted (check `lsblk` or your file manager) and that Fast Startup was disabled on the Windows side.
-3. **Launch the game at least once through Steam or Heroic**, then fully close it. This forces Proton/Wine to generate its prefix and default save folders — the script needs that folder to exist so it can find and replace it.
-4. Run the script:
-   ```bash
-   python3 save_sync_linux.py
-   ```
-5. First run: enter the same type of shared folder path from the Windows side, using its Linux mount point, e.g. `/mnt/shared/GameSaves` or `/run/media/<you>/SharedDrive/GameSaves`.
-6. Choose **1) Add / update a game**.
-7. Enter the **same game name** you used on Windows — this is how the script matches the two sides together.
-8. Choose your launcher:
-   - **Steam** — enter the game's **AppID** (find it on [SteamDB](https://steamdb.info/) or in the Steam store URL, e.g. `steamcommunity.com/app/2379780`). The script tries to auto-locate the Proton prefix; if it can't, paste the `compatdata/<AppID>` path manually.
-   - **Heroic** — paste the full prefix path from Heroic's game settings (*right-click game → Settings → Wine/Proton tab*, look for "Wine Prefix"). Default location is usually `~/Games/Heroic/Prefixes/<GameName>`.
-   - **Custom** — paste the exact save folder path if neither of the above fits.
-9. If prompted, confirm or correct the **AppData subpath** (e.g. `Roaming/Balatro` or `Local/Balatro` — check inside the prefix if unsure which one the game actually uses).
-10. If both the shared folder and the local prefix already contain save data (conflict), the script will ask which to keep — choose **s** to keep the shared copy (your real progress) unless you have a reason to do otherwise.
-11. The script deletes the empty/duplicate local folder and creates a symlink to the shared drive.
-12. Repeat steps 6–11 for each game.
-
-### 3. Verify it worked
-
-- Launch the game on either OS and confirm it loads existing progress.
-- Make a small change (start a run, save manually), quit, and check the file timestamps inside your shared `GameSaves/<Game>` folder updated.
-- Boot the other OS, launch the game, and confirm the change carried over.
-
----
-
-## Managing games later
-
-Both scripts share the same menu:
-
-```
-1) Add / update a game
-2) List configured games
-3) Remove a game's link (that OS only)
-4) Exit
+```text
+savesync set-root /mnt/shared/GameSaves      # pick the shared folder
+savesync detect                              # list Steam and Heroic games found
+savesync link Balatro --steam 2379780        # Proton prefix found automatically
+savesync link Hades --heroic "Hades" --subpath AppData/Roaming/Hades
+savesync link "Hollow Knight" --path "/path/to/save folder" --dry-run
+savesync link Balatro --steam 2379780 --keep shared   # both sides have saves
+savesync status                              # games and links on both OSes
+savesync health                              # drive, Fast Startup, broken links
+savesync unlink Balatro --copy-back          # remove the link, keep a copy
+savesync github setup me/game-saves --sync-on-start --every 30
+savesync github sync [--keep-local GAME] [--keep-remote GAME]
+savesync github history Balatro
+savesync github restore Balatro 1a2b3c4d
 ```
 
-- **List configured games** shows the sync status for both Windows and Linux side by side, read from the shared `sync_config.json`.
-- **Remove a game's link** deletes the symlink on that OS only — the shared save data on the drive is never deleted, so you can always re-link later.
-- Re-running **Add / update a game** with the same name is safe — it detects the existing symlink and simply re-confirms/re-points it.
+`link` shows the plan and asks before it changes anything; `--yes` skips the question for scripts. `SAVESYNC_GITHUB_TOKEN` overrides the stored token.
 
----
+## Moving from the Python scripts
+
+The app reads the same `sync_config.json` and the same per-OS settings file (`%APPDATA%\SaveSyncTool\settings.json`, `~/.config/save-sync/settings.json`), so your existing links keep working: open SaveSync and they are there. The old scripts are in [`legacy/`](legacy/).
+
+Two small differences: the Linux save path is now relative to the prefix's *user* folder (`AppData/Roaming/Balatro` instead of `Roaming/Balatro`; the CLI accepts both), and new Windows links are junctions instead of symlinks. Junctions behave the same for games but need no admin rights or Developer Mode.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| Saves don't carry over between OSes | Fast Startup is still enabled, or the shared drive isn't actually the same physical partition on both sides |
-| Windows: symlink creation fails | Not running as Administrator, and Developer Mode isn't enabled |
-| Linux: `PermissionError` creating symlink | The shared drive is mounted read-only — check Fast Startup, or check your fstab mount options |
-| Game doesn't see old saves after linking | Wrong AppData subpath (`Roaming` vs `Local`) — check inside the prefix for the actual save folder name |
-| Heroic prefix path not found | Prefix hasn't been generated yet — launch the game once through Heroic first, or the path shown in Heroic's settings uses a different layout than expected (some don't have a `pfx` subfolder) |
-| `sync_config.json` shows a game as "not set up" on one side | You haven't run **Add / update a game** for that OS yet, or used a different game name than the other side |
+| Health check: *Shared drive is read-only* | Fast Startup is on, or Windows was hibernated. Turn it off and shut Windows down fully. |
+| A game shows **link missing** | The game (or Steam/Heroic) recreated its save folder. Press **Repair**; your shared saves are safe. |
+| The game doesn't see old saves after linking | Wrong save folder (`Roaming` vs `Local` vs `LocalLow`). Re-link and pick another suggestion. |
+| No prefix found for a Linux game | Start the game once through Steam or Heroic, close it, then add it. |
+| GitHub: *token can't push* | Give the token **Contents: Read and write** on that repository. |
+| A game shows *not set up* on the other OS | You haven't linked it there yet, or used a different name. |
 
----
+## Limits
 
-## Notes & limitations
+- Only for games that keep saves in one folder. Platform cloud saves and saves in the Windows registry aren't covered.
+- Never run the same game on both systems at once (not possible when dual-booting, but it is with VMs).
+- SaveSync only moves save files and makes links. It never touches game installs.
 
-- This only works for games that store saves in a single, self-contained folder. Games using cloud saves tied to a platform account, or that write to the registry, aren't covered by this method.
-- Both OSes should not have the game **running simultaneously** — always fully close the game before switching OS, to avoid the save file being written by two processes at once.
-- This project only creates symlinks and moves files; it never touches the game's installation files or executables.
+## Building from source
 
+Needs Rust (stable) and a C compiler (libgit2 and, on Linux, OpenSSL are built in).
 
+```bash
+cargo run -p savesync            # the app
+cargo run -p savesync-cli -- status
+cargo test --workspace
+packaging/appimage/build-in-container.sh   # AppImage built in Ubuntu 22.04 (podman or docker)
+```
 
+Releases are built by GitHub Actions (`.github/workflows/ci.yml`) when a `v*` tag is pushed: tests on Ubuntu and Windows, then the AppImage (on Ubuntu 22.04) and the Windows exe are attached to the release.
+
+```
+crates/core   the library: config, linking, Steam/Heroic detection, health checks, GitHub sync
+crates/cli    savesync-cli (also reachable as `savesync --cli`)
+crates/gui    the egui app
+packaging/    AppImage scripts and metadata
+legacy/       the original Python scripts
+```
