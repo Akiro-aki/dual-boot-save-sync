@@ -327,6 +327,12 @@ pub fn save_candidates(user_dir: &Path, game: &str) -> Vec<SaveCandidate> {
 mod tests {
     use super::*;
 
+    /// A path as Steam's VDF and Heroic's JSON write it: backslashes
+    /// escaped, which matters for Windows temp paths.
+    fn quoted(p: &Path) -> String {
+        p.display().to_string().replace('\\', "\\\\")
+    }
+
     #[test]
     fn finds_steam_games_across_libraries() {
         let d = tempfile::tempdir().unwrap();
@@ -338,8 +344,8 @@ mod tests {
             root.join("steamapps/libraryfolders.vdf"),
             format!(
                 "\"libraryfolders\" {{ \"0\" {{ \"path\" \"{}\" }} \"1\" {{ \"path\" \"{}\" }} }}",
-                root.display(),
-                lib2.display()
+                quoted(&root),
+                quoted(&lib2)
             ),
         )
         .unwrap();
@@ -375,7 +381,7 @@ mod tests {
         fs::create_dir_all(h.join("store_cache")).unwrap();
         fs::write(
             h.join("GamesConfig/Min.json"),
-            format!("{{\"Min\": {{\"winePrefix\": \"{}\"}}}}", prefix.display()),
+            format!("{{\"Min\": {{\"winePrefix\": \"{}\"}}}}", quoted(&prefix)),
         )
         .unwrap();
         fs::write(h.join("store_cache/gog_library.json"), r#"{"games":[{"app_name":"Min","title":"Hades"}]}"#).unwrap();
