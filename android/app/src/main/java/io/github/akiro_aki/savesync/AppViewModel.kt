@@ -218,15 +218,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Sync
 
-    fun sync(only: String? = null, resolution: Planner.Resolution? = null) {
+    fun sync(only: String? = null, resolution: Planner.Resolution? = null) = runSync(only, resolution, override = false)
+
+    /**
+     * Uploads this device's saves for [only] (every game set up here when
+     * null), replacing GitHub's copy even where GitHub is newer.
+     */
+    fun overrideWithDevice(only: String? = null) = runSync(only, null, override = true)
+
+    private fun runSync(only: String?, resolution: Planner.Resolution?, override: Boolean) {
         val gh = github() ?: return banner("Connect GitHub first.", error = true)
         val repo = store.repo ?: return
         val games = store.games.filter { only == null || it.name == only }
         if (games.isEmpty()) return banner("Set up a game first.", error = true)
         val resolutions = if (only != null && resolution != null) mapOf(only to resolution) else emptyMap()
-        run("Syncing…") {
+        val overrides = if (override) games.map { it.name }.toSet() else emptySet()
+        run(if (override) "Uploading this device's saves…" else "Syncing…") {
             val engine = SyncEngine(store, resolver, gh, repo, store.branch) { msg -> _state.update { it.copy(busy = msg) } }
-            val report = engine.sync(games, resolutions)
+            val report = engine.sync(games, resolutions, overrides)
             _state.update { s -> s.copy(outcomes = s.outcomes + report.outcomes.associateBy { it.game }) }
             reload()
             banner(

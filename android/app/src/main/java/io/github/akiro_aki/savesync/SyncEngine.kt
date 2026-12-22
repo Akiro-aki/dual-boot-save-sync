@@ -76,10 +76,14 @@ class SyncEngine(
             .map { it.path }
     }
 
-    fun sync(games: List<GameLink>, resolutions: Map<String, Planner.Resolution>): Report {
+    /**
+     * [overrides]: games whose copy on this device replaces GitHub's, whatever
+     * changed where ("Use this device's saves").
+     */
+    fun sync(games: List<GameLink>, resolutions: Map<String, Planner.Resolution>, overrides: Set<String> = emptySet()): Report {
         repeat(3) {
             try {
-                return attempt(games, resolutions)
+                return attempt(games, resolutions, overrides)
             } catch (e: RemoteMovedException) {
                 progress("GitHub changed during the sync; starting again…")
             }
@@ -93,9 +97,9 @@ class SyncEngine(
         val map: FileMap get() = files.mapValues { it.value.sha }
     }
 
-    private class Prepared(val link: GameLink, val local: Local, val remote: FileMap, val action: Action)
+    private class Prepared(val link: GameLink, val local: Local, val remote: FileMap, val action: Action, val forced: Boolean = false)
 
-    private fun attempt(games: List<GameLink>, resolutions: Map<String, Planner.Resolution>): Report {
+    private fun attempt(games: List<GameLink>, resolutions: Map<String, Planner.Resolution>, overrides: Set<String>): Report {
         progress("Checking the GitHub repository…")
         val info = github.verifyBackupRepo(repo)
         val head = headOrCreate(info)
@@ -109,6 +113,12 @@ class SyncEngine(
                 progress("Reading ${link.name}…")
                 val local = readLocal(link)
                 val remote = readRemote(top, link.name)
+                if (link.name in overrides) {
+                    val action = Planner.overrideWithPhone(local.map, remote)
+                        ?: throw IllegalStateException("This device has no saves for ${link.name}, so there is nothing to upload. Nothing was changed.")
+                    prepared += Prepared(link, local, remote, action, forced = true)
+                    continue
+                }
                 val base = store.base(link.name)
                 val d = Planner.decide(local.map, remote, base)
                 val action = if (d.action == Action.Conflict) resolutions[link.name]?.let(Planner::resolve) else d.action
@@ -141,14 +151,17 @@ class SyncEngine(
             val newTree = github.createTree(repo, rootTree, changes)
             if (newTree != rootTree) {
                 val what = pushes.map { it.link.name }.let { if (it.size > 4) "${it.size} games" else it.joinToString(", ") }
-                val msg = "$what updated on Android at ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(Date())}"
+                val verb = if (pushes.all { it.forced }) "replaced with the Android saves" else "updated on Android"
+                val msg = "$what $verb at ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(Date())}"
                 val c = github.createCommit(repo, msg, newTree, head, AUTHOR)
                 github.updateBranch(repo, branch, c)
                 commit = msg
             }
             for (p in pushes) {
                 store.setBase(p.link.name, p.local.map)
-                outcomes += Outcome(p.link.name, Status.Uploaded, "Uploaded ${p.local.files.size} file(s) to GitHub.")
+                val detail = if (p.forced) "Replaced GitHub's copy with this device's ${p.local.files.size} file(s)."
+                else "Uploaded ${p.local.files.size} file(s) to GitHub."
+                outcomes += Outcome(p.link.name, Status.Uploaded, detail)
             }
         }
 
@@ -168,7 +181,7 @@ class SyncEngine(
 
         for (p in prepared.filter { it.action == Action.UpToDate }) {
             store.setBase(p.link.name, p.local.map)
-            outcomes += Outcome(p.link.name, Status.UpToDate, "Up to date.")
+            outcomes += Outcome(p.link.name, Status.UpToDate, if (p.forced) "GitHub already has this device's saves." else "Up to date.")
         }
 
         val now = System.currentTimeMillis()
