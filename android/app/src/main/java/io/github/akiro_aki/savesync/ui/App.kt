@@ -27,6 +27,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -293,6 +295,13 @@ private fun LazyListScope.gamesSection(state: UiState, vm: AppViewModel) {
             Text("+ Add a game from DroidDeck")
         }
     }
+    if (state.links.size > 1) item {
+        var confirm by remember { mutableStateOf(false) }
+        TextButton(onClick = { confirm = true }, enabled = state.busy == null, modifier = Modifier.fillMaxWidth()) {
+            Text("Use this device's saves for every game…")
+        }
+        if (confirm) OverrideDialog(null, { confirm = false }) { confirm = false; vm.overrideWithDevice() }
+    }
 }
 
 @Composable
@@ -300,6 +309,8 @@ private fun GameRow(name: String, link: GameLink?, state: UiState, vm: AppViewMo
     val outcome = state.outcomes[name]
     val last = state.lastSync[name]
     var confirmUnlink by remember { mutableStateOf(false) }
+    var confirmOverride by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = Palette.Card, contentColor = Palette.Text),
         border = BorderStroke(1.dp, if (outcome?.status == SyncEngine.Status.Conflict) Palette.Warn.copy(alpha = 0.6f) else Palette.Stroke),
@@ -331,12 +342,19 @@ private fun GameRow(name: String, link: GameLink?, state: UiState, vm: AppViewMo
                     Button(onClick = { vm.startSetup(name) }, enabled = state.busy == null) { Text("Set up on this device") }
                 } else {
                     TextButton(onClick = { vm.sync(only = name) }, enabled = state.busy == null) { Text("Sync") }
-                    TextButton(onClick = { vm.startSetup(name) }, enabled = state.busy == null) { Text("Change folder") }
-                    TextButton(onClick = { confirmUnlink = true }, enabled = state.busy == null) { Text("Stop syncing") }
+                    TextButton(onClick = { confirmOverride = true }, enabled = state.busy == null) { Text("Use this device's saves") }
+                    Box {
+                        TextButton(onClick = { menu = true }, enabled = state.busy == null) { Text("More") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Change folder") }, onClick = { menu = false; vm.startSetup(name) })
+                            DropdownMenuItem(text = { Text("Stop syncing") }, onClick = { menu = false; confirmUnlink = true })
+                        }
+                    }
                 }
             }
         }
     }
+    if (confirmOverride) OverrideDialog(name, { confirmOverride = false }) { confirmOverride = false; vm.overrideWithDevice(name) }
     if (confirmUnlink) {
         AlertDialog(
             onDismissRequest = { confirmUnlink = false },
@@ -374,6 +392,26 @@ private fun ConflictChoice(name: String, c: SyncEngine.ConflictInfo, vm: AppView
             }
         }
     }
+}
+
+/** Confirms "Use this device's saves" for [name], or for every game set up here when null. */
+@Composable
+private fun OverrideDialog(name: String?, dismiss: () -> Unit, confirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(if (name != null) "Use this device's saves for $name?" else "Use this device's saves for every game?") },
+        text = {
+            Text(
+                "GitHub's copy is replaced with the saves on this device, even if GitHub's is newer. " +
+                    "Your PC takes this copy at its next sync. If the game also changed on the PC, SaveSync there " +
+                    "asks which copy to keep: choose GitHub.\n\n" +
+                    "GitHub keeps every earlier version, so the old saves can still be restored from the game's " +
+                    "History and backups on the PC.",
+            )
+        },
+        confirmButton = { TextButton(onClick = confirm) { Text("Replace GitHub's copy") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 // ---------------------------------------------------------------- Setup

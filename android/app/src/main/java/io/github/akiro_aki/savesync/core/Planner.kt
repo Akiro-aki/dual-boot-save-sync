@@ -53,6 +53,17 @@ object Planner {
     }
 
     /**
+     * "Use this device's saves": GitHub gets the phone's copy whatever changed
+     * where. Null when the phone has no saves, since uploading nothing would
+     * delete the game from GitHub.
+     */
+    fun overrideWithPhone(local: FileMap, remote: FileMap): Action? = when {
+        local.isEmpty() -> null
+        local == remote -> Action.UpToDate
+        else -> Action.Push
+    }
+
+    /**
      * Files never synced, the same as the .gitignore the desktop app writes:
      * `.backups/`, `sync_config.json`, `.savesync-*` and `*.tmp`, at any depth.
      */

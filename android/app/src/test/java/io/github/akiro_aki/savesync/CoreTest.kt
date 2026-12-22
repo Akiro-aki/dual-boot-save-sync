@@ -57,6 +57,15 @@ class PlannerTest {
         assertEquals(Action.Pull, Planner.resolve(Planner.Resolution.KeepGitHub))
     }
 
+    @Test fun overrideWithPhone() {
+        // GitHub newer, or both changed: the phone's copy still goes up.
+        assertEquals(Action.Push, Planner.overrideWithPhone(a, b))
+        assertEquals(Action.Push, Planner.overrideWithPhone(a, emptyMap()))
+        assertEquals(Action.UpToDate, Planner.overrideWithPhone(a, a))
+        // No saves here: uploading would delete the game from GitHub.
+        assertNull(Planner.overrideWithPhone(emptyMap(), a))
+    }
+
     @Test fun ignoresWhatTheDesktopGitignoreIgnores() {
         assertTrue(Planner.isIgnored(".savesync-abc.tmp"))
         assertTrue(Planner.isIgnored("slot/write.tmp"))
