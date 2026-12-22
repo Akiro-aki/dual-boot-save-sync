@@ -22,6 +22,7 @@ Get the latest release from the [Releases page](https://github.com/Akiro-aki/dua
 
 - **Linux:** `SaveSync-<version>-x86_64.AppImage`. Make it executable (`chmod +x`, or *Properties → Allow executing* in your file manager) and open it. Choose **☰ → Add to app menu** to put it in your launcher. It runs on any distro with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch, and others), on Wayland and X11. AppImageUpdate and Gear Lever can update it.
 - **Windows:** `SaveSync-<version>-x86_64.exe`. No installer and no admin rights needed.
+- **Android (DroidDeck):** `SaveSync-<version>-android.apk`. Android 8 or newer. See [Android and DroidDeck](#android-and-droiddeck).
 
 ## Before you start: turn off Windows Fast Startup
 
@@ -65,6 +66,28 @@ Then press **Sync**, or turn on *Sync when SaveSync opens* and *Sync every N min
 - **What's synced:** everything in the shared folder except `.backups/` and `sync_config.json` (which holds this PC's link paths). Files over 100 MB are refused (GitHub's limit).
 - On Linux, syncing and linking wait while a program has files open in the shared folder, so a running game isn't caught mid-save.
 
+## Android and DroidDeck
+
+[DroidDeck](https://github.com/Droid-Deck/DroidDeck) runs Steam and Proton on Android handhelds. SaveSync for Android carries your saves between DroidDeck and your PCs through the [GitHub backup](#github-backup-optional): a game you sync on Windows or Linux shows up on the handheld, and saves made on the handheld go back to your PCs the next time they sync.
+
+```
+PC   shared folder  ──sync──►  private GitHub repo  ◄──sync──  Android  DroidDeck prefix
+```
+
+1. Set up the GitHub backup on a PC first, and sync once.
+2. On the handheld, open SaveSync, enter the same repository and a token (a second fine-grained token for the same repository is a good idea, so you can revoke it alone), and press **Connect**.
+3. Press **Allow access to DroidDeck**. Android's folder picker opens on DroidDeck's files (if it doesn't, choose **DroidDeck** in the picker's ☰ menu); keep its top folder and press **Use this folder**, then **Allow**. No root is needed: DroidDeck shares its files through the picker itself.
+4. Every game on GitHub is listed. Press **Set up on this device** on one: SaveSync picks the game's DroidDeck prefix by its Steam name (non-Steam games added as shortcuts too) and finds the save folder inside it, preferring a folder that holds the same files as on GitHub. Check it, or browse or type the folder (relative to `C:\users\steamuser`; it can be one that doesn't exist yet), and press **Save and sync**.
+5. Games that are only on the handheld can be added with **+ Add a game from DroidDeck**. Use the same name on your PCs and link it there as usual; SaveSync on the PC gets the files at its next sync.
+
+Then press **Sync now** before and after playing, or turn on *Sync when SaveSync opens*. Close the game in DroidDeck before syncing.
+
+- **How it works:** Android can't link folders across apps, so the handheld copies instead. A sync compares each game's files on the handheld, on GitHub and as they were at the last sync: changes on one side are copied to the other (uploads are one commit, like a PC's), and a game changed on both sides asks which copy to keep, showing when each changed.
+- **Nothing is lost:** GitHub keeps every version, and before saves on the handheld are replaced SaveSync backs them up inside the app (the last ten per game). If a game's saves disappear from one side (a reset prefix, say), SaveSync asks instead of deleting them on the other.
+- **The token** is encrypted with a key kept in Android's keystore, and the app's data is excluded from Android backups.
+- **SD card libraries:** a Steam library on an SD card has its own `steamapps/compatdata`. Add it with **Add a library folder…**.
+- The phone keeps no clone of the repository; it fetches only the games set up on it. The same files are skipped as on a PC (`.backups/`, `*.tmp`, ...), and files over 100 MB are refused.
+
 ## Command line
 
 Everything in the app is also available from a terminal, as `savesync-cli`, `SaveSync.AppImage --cli` or `SaveSync.exe --cli` (shown as `savesync` below).
@@ -105,6 +128,8 @@ Two small differences: the Linux save path is now relative to the prefix's *user
 | No prefix found for a Linux game | Start the game once through Steam or Heroic, close it, then add it. |
 | GitHub: *token can't push* | Give the token **Contents: Read and write** on that repository. |
 | A game shows *not set up* on the other OS | You haven't linked it there yet, or used a different name. |
+| Android: *No Steam games were found in that folder* | Pick DroidDeck's top folder in the picker (☰ → DroidDeck), not one inside it. Steam must be set up in DroidDeck. |
+| Android: *has no prefix in DroidDeck* | Start the game once in DroidDeck, close it, then sync. |
 
 ## Limits
 
@@ -114,21 +139,25 @@ Two small differences: the Linux save path is now relative to the prefix's *user
 
 ## Building from source
 
-Needs Rust (stable) and a C compiler (libgit2 and, on Linux, OpenSSL are built in).
+Needs Rust (stable) and a C compiler (libgit2 and, on Linux, OpenSSL are built in). The Android app needs JDK 17+ and the Android SDK (`ANDROID_HOME`).
 
 ```bash
 cargo run -p savesync            # the app
 cargo run -p savesync-cli -- status
 cargo test --workspace
 packaging/appimage/build-in-container.sh   # AppImage built in Ubuntu 22.04 (podman or docker)
+cd android && ./gradlew test assembleDebug # the Android app
 ```
 
-Releases are built by GitHub Actions (`.github/workflows/ci.yml`) when a `v*` tag is pushed: tests on Ubuntu and Windows, then the AppImage (on Ubuntu 22.04) and the Windows exe are attached to the release.
+To try the Android app without a real repository, run `android/tools/fake_github.py --seed <folder>`, then `adb reverse tcp:8765 tcp:8765` and `./gradlew installDebug -Psavesync.apiBase=http://127.0.0.1:8765`, and connect to `test/saves` with any token. Only debug builds can be pointed elsewhere; release builds always use `https://api.github.com`.
+
+Releases are built by GitHub Actions (`.github/workflows/ci.yml`) when a `v*` tag is pushed: tests on Ubuntu and Windows, then the AppImage (on Ubuntu 22.04), the Windows exe and the Android APK are attached to the release. The APK is signed with the key in the `SAVESYNC_KEYSTORE_BASE64` secret (with `SAVESYNC_KEYSTORE_PASSWORD`, `SAVESYNC_KEY_ALIAS` and `SAVESYNC_KEY_PASSWORD`); without it, with a throwaway debug key.
 
 ```
 crates/core   the library: config, linking, Steam/Heroic detection, health checks, GitHub sync
 crates/cli    savesync-cli (also reachable as `savesync --cli`)
 crates/gui    the egui app
+android/      the Android app (Kotlin, Jetpack Compose) for DroidDeck
 packaging/    AppImage scripts and metadata
 legacy/       the original Python scripts
 ```
